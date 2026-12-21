@@ -192,15 +192,54 @@ void tbShutdown() {
     expatResetAll();
 }
 
+static bool isGuiWindowVisible(uint32_t guiMgr, uint32_t slotOffset) {
+    if (!guiMgr || !guestArena().isReadable(guiMgr + slotOffset, 4u)) return false;
+    uint32_t ref = mem_rd32(g_ctx.mem, guiMgr + slotOffset);
+    if (!ref || !guestArena().isReadable(ref, 4u)) return false;
+    uint32_t win = mem_rd32(g_ctx.mem, ref);
+    if (!win || !guestArena().isReadable(win + 0xA4u, 4u)) return false;
+    return mem_rd32(g_ctx.mem, win + 0xA4u) != 0u;
+}
+
 bool tbIsInMenu() {
     if (!g_booted.load(std::memory_order_acquire) || !g_clientVa) return true;
     uint32_t state = mem_rd32(g_ctx.mem, g_clientVa + 0x24u);
     if (state != 3u) return true;  // still loading / transitioning
-    return !g_inGameplay.load(std::memory_order_acquire);
+    if (!g_inGameplay.load(std::memory_order_acquire)) return true;
+
+    uint32_t gamePtr = mem_rd32(g_ctx.mem, 0x10197ffcu);
+    if (gamePtr && guestArena().isReadable(gamePtr + 0x268u, 4u)) {
+        if (mem_rd32(g_ctx.mem, gamePtr + 0x268u) == 2u) return true;  // Menu attract mode
+    }
+
+    // Check if any modal/menu/overlay window (everything except +0x98 HUD) is visible
+    uint32_t guiMgr = mem_rd32(g_ctx.mem, 0x10198920u);
+    if (guiMgr) {
+        static constexpr uint32_t kMenuWindowSlots[] = {
+            0x80u,  // TumblebugsDialogWindow
+            0x84u,  // TumblebugsDialogEditWindow
+            0x88u,  // TumblebugsMainMenuWindow
+            0x8Cu,  // TumblebugsGameMenuWindow (in-game pause MENU)
+            0x90u,  // TumblebugsOptionsWindow (Music/SFX sliders)
+            0x94u,  // TumblebugsLevelSelectWindow
+            0x9Cu,  // TumblebugsRoundStatsWindow
+            0xA0u,  // TumblebugsBonusStatsWindow
+            0xA4u,  // TumblebugsHighScoresWindow
+            0xA8u,  // TumblebugsGameOverWindow
+        };
+        for (uint32_t off : kMenuWindowSlots) {
+            if (isGuiWindowVisible(guiMgr, off)) return true;
+        }
+    }
+    return false;
 }
 
 bool tbIsTextInputActive() {
-    return false;
+    if (!g_booted.load(std::memory_order_acquire) || !g_clientVa) return false;
+    uint32_t state = mem_rd32(g_ctx.mem, g_clientVa + 0x24u);
+    if (state != 3u) return false;
+    uint32_t guiMgr = mem_rd32(g_ctx.mem, 0x10198920u);
+    return isGuiWindowVisible(guiMgr, 0x84u);  // TumblebugsDialogEditWindow
 }
 
 void tbFlushSaves() {

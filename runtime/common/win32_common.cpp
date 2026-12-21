@@ -50,6 +50,7 @@ struct Win32State {
     Win32Config cfg;
     std::mutex mu;
     std::deque<WinMsg> msgQueue;
+    std::deque<WinMsg> nextFrameQueue;
     uint8_t keyState[256] = {};
     int32_t cursorX = 512;
     int32_t cursorY = 384;
@@ -148,6 +149,7 @@ void win32Init(const Win32Config& cfg) {
     std::lock_guard<std::mutex> lk(s.mu);
     s.cfg = cfg;
     s.msgQueue.clear();
+    s.nextFrameQueue.clear();
     std::memset(s.keyState, 0, sizeof(s.keyState));
     s.cursorX = static_cast<int32_t>(cfg.screenWidth / 2);
     s.cursorY = static_cast<int32_t>(cfg.screenHeight / 2);
@@ -178,23 +180,48 @@ void win32PostMouseMove(int32_t x, int32_t y, uint32_t flags) {
 void win32PostMouseButton(int buttonIndex, bool down, int32_t x, int32_t y) {
     auto& s = w32();
     std::lock_guard<std::mutex> lk(s.mu);
-    s.cursorX = x;
-    s.cursorY = y;
     uint32_t msg = 0;
     uint32_t wp = 0;
     if (buttonIndex == 0) {
         msg = down ? 0x0201u : 0x0202u;
         wp = down ? 1u : 0u;
-        s.keyState[0x01] = down ? 0x80u : 0x00u;
     } else if (buttonIndex == 1) {
         msg = down ? 0x0204u : 0x0205u;
         wp = down ? 2u : 0u;
-        s.keyState[0x02] = down ? 0x80u : 0x00u;
     } else {
         return;
     }
-    s.msgQueue.push_back(WinMsg{s.mainHwnd, 0x0200u, wp, packLParam(x, y), win32TicksMs(), x, y});
-    s.msgQueue.push_back(WinMsg{s.mainHwnd, msg, wp, packLParam(x, y), win32TicksMs(), x, y});
+    int32_t mx = (x >= 0) ? x : s.cursorX;
+    int32_t my = (y >= 0) ? y : s.cursorY;
+    if (down) {
+        s.cursorX = mx;
+        s.cursorY = my;
+        s.msgQueue.push_back(WinMsg{s.mainHwnd, 0x0200u, wp, packLParam(mx, my), win32TicksMs(), mx, my, 0u});
+    }
+    s.msgQueue.push_back(WinMsg{s.mainHwnd, msg, wp, packLParam(mx, my), win32TicksMs(), mx, my, 0u});
+}
+
+void win32PostMouseTap(int buttonIndex, int32_t x, int32_t y) {
+    auto& s = w32();
+    std::lock_guard<std::mutex> lk(s.mu);
+    uint32_t downMsg = 0, upMsg = 0, downWp = 0;
+    if (buttonIndex == 0) {
+        downMsg = 0x0201u; upMsg = 0x0202u; downWp = 1u;
+    } else if (buttonIndex == 1) {
+        downMsg = 0x0204u; upMsg = 0x0205u; downWp = 2u;
+    } else {
+        return;
+    }
+    int32_t mx = (x >= 0) ? x : s.cursorX;
+    int32_t my = (y >= 0) ? y : s.cursorY;
+    uint32_t t = win32TicksMs();
+    if (x >= 0 && y >= 0) {
+        s.cursorX = mx;
+        s.cursorY = my;
+        s.msgQueue.push_back(WinMsg{s.mainHwnd, 0x0200u, 0u, packLParam(mx, my), t, mx, my, 0u});
+    }
+    s.msgQueue.push_back(WinMsg{s.mainHwnd, downMsg, downWp, packLParam(mx, my), t, mx, my, 0u});
+    s.nextFrameQueue.push_back(WinMsg{s.mainHwnd, upMsg, 0u, packLParam(mx, my), t, mx, my, 0u});
 }
 
 void win32PostKey(uint32_t vk, bool down, uint32_t ch) {
@@ -211,14 +238,20 @@ void win32PostKey(uint32_t vk, bool down, uint32_t ch) {
 void win32PostQuit() { win32PostMessage(0x0012u, 0, 0); }
 
 bool win32PumpMessages(CpuContext* ctx) {
-    while (true) {
-        WinMsg m{};
+    std::deque<WinMsg> batch;
+    {
+        auto& s = w32();
+        std::lock_guard<std::mutex> lk(s.mu);
+        batch.swap(s.msgQueue);
+        while (!s.nextFrameQueue.empty()) {
+            s.msgQueue.push_back(s.nextFrameQueue.front());
+            s.nextFrameQueue.pop_front();
+        }
+    }
+    for (const auto& m : batch) {
         {
             auto& s = w32();
             std::lock_guard<std::mutex> lk(s.mu);
-            if (s.msgQueue.empty()) break;
-            m = s.msgQueue.front();
-            s.msgQueue.pop_front();
             if (m.message == 0x0100u || m.message == 0x0101u) {
                 bool down = (m.message == 0x0100u);
                 if (m.wParam < 256) s.keyState[m.wParam] = down ? 0x80u : 0x00u;
@@ -227,6 +260,10 @@ bool win32PumpMessages(CpuContext* ctx) {
                 } else if (down && m.extraChar >= 'a' && m.extraChar <= 'z') {
                     s.keyState[0x10] = 0x00u;
                 }
+            } else if (m.message == 0x0201u || m.message == 0x0202u) {
+                s.keyState[0x01] = (m.message == 0x0201u) ? 0x80u : 0x00u;
+            } else if (m.message == 0x0204u || m.message == 0x0205u) {
+                s.keyState[0x02] = (m.message == 0x0204u) ? 0x80u : 0x00u;
             }
         }
         if (m.message == 0x0012u) return false;

@@ -19,6 +19,7 @@
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustNothing"
             android:theme="@style/Theme.Tumblebugs.Fullscreen">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

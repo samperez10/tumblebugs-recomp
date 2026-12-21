@@ -110,7 +110,7 @@ struct AndroidBridge {
     bool surfaceDestroyed = false;
     int surfWidth = 1024;
     int surfHeight = 768;
-    bool aspectFill = false;
+    bool aspectFill = true;
     jobject globalAssetMgrRef = nullptr;
 
     EGLDisplay display = EGL_NO_DISPLAY;
@@ -358,6 +358,11 @@ Java_com_tumblebugs_android_GameActivity_nativeSendMouseMove(JNIEnv* /*env*/, jo
 JNIEXPORT void JNICALL
 Java_com_tumblebugs_android_GameActivity_nativeSendMouseButton(JNIEnv* /*env*/, jobject /*thiz*/, jint btn, jboolean down, jint gx, jint gy) {
     tb::win32PostMouseButton(btn, down != JNI_FALSE, gx, gy);
+}
+
+JNIEXPORT void JNICALL
+Java_com_tumblebugs_android_GameActivity_nativeTapMouseButton(JNIEnv* /*env*/, jobject /*thiz*/, jint btn, jint gx, jint gy) {
+    tb::win32PostMouseTap(btn, gx, gy);
 }
 
 JNIEXPORT void JNICALL

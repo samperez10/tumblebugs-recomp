@@ -39,6 +39,7 @@ Win32Config& win32Config();
 void win32PostMessage(uint32_t msg, uint32_t wParam, uint32_t lParam);
 void win32PostMouseMove(int32_t x, int32_t y, uint32_t flags = 0);
 void win32PostMouseButton(int buttonIndex, bool down, int32_t x, int32_t y);
+void win32PostMouseTap(int buttonIndex, int32_t x, int32_t y);
 void win32PostKey(uint32_t vk, bool down, uint32_t ch = 0);
 void win32PostQuit();
 

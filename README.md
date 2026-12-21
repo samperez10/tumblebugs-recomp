@@ -6,17 +6,17 @@ A standalone, touch-first native Android (`arm64-v8a`) port of **Tumblebugs** (W
 
 ## Highlights
 
-- **Direct Boot (Single-Game Package):** Launches straight into Tumblebugs (`GameActivity` is `MAIN/LAUNCHER`) with an in-game Quick Settings & Save Manager drawer (`⚙` or Android Back).
-- **Touch-First Controls:**
-  - **Smart Aim & Release (default):** Quick taps fire immediately; holding & dragging smoothly aims Tumble at 120–240 Hz with a live aim guide reticle, optional finger offset, drag-to-top cancel zone, and **two-finger tap to swap bugs (RMB)**.
-  - Optional **Instant Tap** and **Aim + Dedicated FIRE** presets selectable live in Quick Settings.
-  - Full Bluetooth/USB mouse, keyboard, and gamepad support, plus native Android IME dialog (`ABC`) for player profile names.
-- **4:3 Crisp + Ergonomic Sidebars (default):** Preserves circular playfield geometry and exact aiming angles while placing `SWAP`, `PAD`, `II`, `⚙`, and menu-only `ABC` in garden-themed sidebars (with 1-tap toggle to **Fullscreen Fill** and left/right-handed mirroring).
+- **Direct Fullscreen Boot (Zero Chrome):** Launches straight into edge-to-edge fullscreen Tumblebugs (`GameActivity` is `MAIN/LAUNCHER`) with zero sidebars, zero floating buttons, and zero extra settings overlays — using the game's built-in `MENU` / `OPTIONS` / `HIGH SCORES` UI directly.
+- **Seamless 1:1 Touch Controls:**
+  - **Direct Aim & Fire:** Exact 1:1 finger-to-cursor aiming with deterministic 1-frame shot clicks (supporting rapid-fire taps with zero snapback), a subtle aim guide reticle on hold/drag, and drag-to-top-bar shot cancellation.
+  - **Two-Finger Bug Swap:** Tap with a second finger anywhere during gameplay to instantly swap bugs (`RMB`) without moving Tumble's aim or firing accidentally on lift.
+  - **Direct Native Android Keyboard (IME):** Tapping or opening any in-game text box automatically pops Android's native keyboard straight onto the game surface and streams characters, Backspace, and Done/Enter directly into the game.
+  - **Native Back + Peripherals:** Android Back closes the keyboard if open, pauses gameplay (`P`) during levels, or prompts to exit on the Main Menu. Full Bluetooth/USB mouse, keyboard, and gamepad support.
 - **Native Runtime & Rendering:**
   - Static x86 → C11 lifter (`tools/lift.py`) with 0 unhandled mnemonics, native MSVC 6.0 `0x19930520` C++ exception handling (`runtime/common/msvc_eh.cpp`), and static LIBCMT `_setjmp3`/`longjmp` lifting.
   - Native OpenGL 1.1 + `GL_ARB_multitexture` → OpenGL ES 2.0 renderer (`runtime/tb/gl1_shim.cpp`) + headless software rasterizer for CI verification.
   - 32-voice SEAL `audiow32.dll` software mixer backed by `miniaudio.h` (`runtime/tb/audiow32_shim.cpp`) — plays `game.dll`'s internal Ogg Vorbis streams cleanly.
-  - Portable ZIP save export/import/reset (`Tumblebugs.xml`, `TBConfig.xml`, `registry.dat`) and in-app `boot.log` viewer.
+  - Persistent local saves (`Tumblebugs.xml`, `TBConfig.xml`, `registry.dat`) inside the app's private storage.
 
 ## Building Locally (Host Verification)
 

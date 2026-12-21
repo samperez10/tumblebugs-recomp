@@ -2,6 +2,12 @@
 
 Standalone native **Android ARM64 (`arm64-v8a`)** port of **Tumblebugs** (Wildfire Studios / GameHouse, 2005) — the classic backyard match-3 marble shooter puzzle game, running natively on Android via static x86-to-C11 recompilation with OpenGL ES 2.0 graphics, full audio, and fullscreen 1:1 touch controls.
 
+## Preview
+
+| Main Menu | Level Select | Gameplay |
+| :---: | :---: | :---: |
+| ![Tumblebugs Android Main Menu](docs/screenshots/main-menu.jpg) | ![Tumblebugs Android Level Select Map](docs/screenshots/level-select.jpg) | ![Tumblebugs Android Round 1-1 Gameplay](docs/screenshots/gameplay.jpg) |
+
 ## Game Details
 
 | Field | Details |

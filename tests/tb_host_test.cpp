@@ -139,13 +139,15 @@ static void typeString(const char* text, int sleepMs, float* audioScratch) {
     }
 }
 
-static void logGuiProbe(const char* label, bool expectInMenu, bool expectTextIn, int& failures) {
+static void logGuiProbe(const char* label, bool expectInMenu, bool expectMainMenu, bool expectTextIn, int& failures) {
     bool inM = tb::tbIsInMenu();
+    bool mainM = tb::tbIsMainMenuVisible();
     bool txtI = tb::tbIsTextInputActive();
-    bool ok = (inM == expectInMenu) && (txtI == expectTextIn);
+    bool ok = (inM == expectInMenu) && (mainM == expectMainMenu) && (txtI == expectTextIn);
     if (!ok) ++failures;
-    std::printf("[GUI_PROBE %s] inMenu=%d(exp=%d) textIn=%d(exp=%d) %s\n",
+    std::printf("[GUI_PROBE %s] inMenu=%d(exp=%d) mainMenu=%d(exp=%d) textIn=%d(exp=%d) %s\n",
                 label, inM ? 1 : 0, expectInMenu ? 1 : 0,
+                mainM ? 1 : 0, expectMainMenu ? 1 : 0,
                 txtI ? 1 : 0, expectTextIn ? 1 : 0,
                 ok ? "OK" : "MISMATCH");
     std::fflush(stdout);
@@ -214,7 +216,7 @@ int main(int argc, char** argv) {
             stepFrames(1, sleepMs, audioScratch);
         }
         stepFrames(5, sleepMs, audioScratch);
-        logGuiProbe("welcome_dialog", true, true, probeFailures);
+        logGuiProbe("welcome_dialog", true, false, true, probeFailures);
         if (!dumpPng.empty()) tb::gl1SaveFramePng(dumpPng);
 
         // 2. Type profile name "Hero" & click OK button (~655, 470 in 1024x768)
@@ -222,13 +224,13 @@ int main(int argc, char** argv) {
         stepFrames(5, sleepMs, audioScratch);
         clickAt(655, 470, sleepMs, audioScratch);
         stepFrames(25, sleepMs, audioScratch);
-        logGuiProbe("main_menu", true, false, probeFailures);
+        logGuiProbe("main_menu", true, true, false, probeFailures);
         if (!dumpMenuPng.empty()) tb::gl1SaveFramePng(dumpMenuPng);
 
         // 3. Click START GAME (~170, 275) & skip comic / enter Story Mode Level 1-1
         clickAt(170, 275, sleepMs, audioScratch);
         stepFrames(30, sleepMs, audioScratch);
-        logGuiProbe("after_start_game", true, false, probeFailures);
+        logGuiProbe("after_start_game", true, false, false, probeFailures);
         // Click NEXT button on Story Intro Comic (~950, 730) and Play / Stage button to enter Level 1-1
         for (int k = 0; k < 4; ++k) {
             clickAt(950, 730, sleepMs, audioScratch);
@@ -237,7 +239,7 @@ int main(int argc, char** argv) {
         // If "Click to begin" or "OK" overlay appears on Level 1-1, click center too
         clickAt(512, 420, sleepMs, audioScratch);
         stepFrames(25, sleepMs, audioScratch);
-        logGuiProbe("gameplay", false, false, probeFailures);
+        logGuiProbe("gameplay", false, false, false, probeFailures);
         // Verify rapid deterministic 1-frame mouse taps (LMB fire + RMB swap at current aim)
         tb::win32PostMouseMove(540, 240, 0);
         stepFrames(4, sleepMs, audioScratch);
@@ -252,7 +254,7 @@ int main(int argc, char** argv) {
         // Verify opening top-right MENU (~960, 28) switches tbIsInMenu() -> 1 so Options sliders drag natively
         clickAt(960, 28, sleepMs, audioScratch);
         stepFrames(15, sleepMs, audioScratch);
-        logGuiProbe("in_game_menu", true, false, probeFailures);
+        logGuiProbe("in_game_menu", true, false, false, probeFailures);
     }
 
     uint32_t nonBlack = tb::gl1NonBlackPixels();

@@ -234,6 +234,35 @@ bool tbIsInMenu() {
     return false;
 }
 
+bool tbIsMainMenuVisible() {
+    if (!g_booted.load(std::memory_order_acquire) || !g_clientVa) return false;
+    uint32_t state = mem_rd32(g_ctx.mem, g_clientVa + 0x24u);
+    if (state != 3u) return false;
+
+    uint32_t gamePtr = mem_rd32(g_ctx.mem, 0x10197ffcu);
+    if (!gamePtr || !guestArena().isReadable(gamePtr + 0x268u, 4u)) return false;
+    if (mem_rd32(g_ctx.mem, gamePtr + 0x268u) != 2u) return false;  // Menu attract mode only
+
+    uint32_t guiMgr = mem_rd32(g_ctx.mem, 0x10198920u);
+    if (!isGuiWindowVisible(guiMgr, 0x88u)) return false;  // TumblebugsMainMenuWindow must be open
+
+    static constexpr uint32_t kOverlaySlots[] = {
+        0x80u,  // TumblebugsDialogWindow
+        0x84u,  // TumblebugsDialogEditWindow (Welcome / New Player)
+        0x8Cu,  // TumblebugsGameMenuWindow
+        0x90u,  // TumblebugsOptionsWindow
+        0x94u,  // TumblebugsLevelSelectWindow
+        0x9Cu,  // TumblebugsRoundStatsWindow
+        0xA0u,  // TumblebugsBonusStatsWindow
+        0xA4u,  // TumblebugsHighScoresWindow
+        0xA8u,  // TumblebugsGameOverWindow
+    };
+    for (uint32_t off : kOverlaySlots) {
+        if (isGuiWindowVisible(guiMgr, off)) return false;
+    }
+    return true;
+}
+
 bool tbIsTextInputActive() {
     if (!g_booted.load(std::memory_order_acquire) || !g_clientVa) return false;
     uint32_t state = mem_rd32(g_ctx.mem, g_clientVa + 0x24u);

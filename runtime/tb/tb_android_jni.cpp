@@ -381,6 +381,11 @@ Java_com_tumblebugs_android_GameActivity_nativeIsInMenu(JNIEnv* /*env*/, jobject
 }
 
 JNIEXPORT jboolean JNICALL
+Java_com_tumblebugs_android_GameActivity_nativeIsMainMenuVisible(JNIEnv* /*env*/, jobject /*thiz*/) {
+    return tb::tbIsMainMenuVisible() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
 Java_com_tumblebugs_android_GameActivity_nativeIsTextInputActive(JNIEnv* /*env*/, jobject /*thiz*/) {
     return tb::tbIsTextInputActive() ? JNI_TRUE : JNI_FALSE;
 }

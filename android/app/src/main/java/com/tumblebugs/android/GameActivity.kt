@@ -4,10 +4,14 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -21,6 +25,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import android.widget.TextView
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -78,6 +83,7 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeSendKey(vk: Int, down: Boolean, ch: Int)
     private external fun nativeFrameCount(): Long
     private external fun nativeIsInMenu(): Boolean
+    private external fun nativeIsMainMenuVisible(): Boolean
     private external fun nativeIsTextInputActive(): Boolean
     private external fun nativeFlushSaves()
     private external fun nativeRequestQuit()
@@ -85,11 +91,13 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var rootFrame: FrameLayout
     private lateinit var surfaceView: GameSurfaceView
     private lateinit var aimOverlay: AimOverlayView
+    private lateinit var watermarkView: TextView
     private lateinit var saveDir: File
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var gameStarted = false
     private var inMenu = true
+    private var mainMenuVisible = false
     private var textInputActive = false
     private var exitDialog: AlertDialog? = null
 
@@ -118,8 +126,13 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
         override fun run() {
             if (gameStarted) {
                 val nowInMenu = runCatching { nativeIsInMenu() }.getOrDefault(true)
+                val nowMainMenu = runCatching { nativeIsMainMenuVisible() }.getOrDefault(false)
                 val nowTextActive = runCatching { nativeIsTextInputActive() }.getOrDefault(false)
                 inMenu = nowInMenu
+                if (nowMainMenu != mainMenuVisible) {
+                    mainMenuVisible = nowMainMenu
+                    updateWatermarkVisibility(nowMainMenu)
+                }
                 if (nowTextActive != textInputActive) {
                     textInputActive = nowTextActive
                     if (nowTextActive) {
@@ -166,6 +179,7 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
         }
 
         aimOverlay = AimOverlayView(this)
+        watermarkView = createWatermarkView()
 
         val match = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -174,9 +188,66 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
         rootFrame.addView(surfaceView, match)
         rootFrame.addView(aimOverlay, match)
 
+        val wmLp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.START
+        ).apply {
+            marginStart = (14f * density).roundToInt()
+            bottomMargin = (5f * density).roundToInt()
+        }
+        rootFrame.addView(watermarkView, wmLp)
+
         setContentView(rootFrame)
         applyImmersiveMode()
         uiHandler.postDelayed(statePollRunnable, 300L)
+    }
+
+    private fun createWatermarkView(): TextView {
+        @Suppress("DEPRECATION")
+        val rawVer = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull().orEmpty().ifBlank { "1.0" }
+        val verLabel = if (rawVer.startsWith("v", ignoreCase = true)) rawVer else "v$rawVer"
+
+        val padH = (7f * density).roundToInt()
+        val padV = (2f * density).roundToInt()
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 10f * density
+            setColor(0x4D081208)
+        }
+        return TextView(this).apply {
+            text = "$verLabel \u2022 xnote12"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(0xDCFFFDF5.toInt())
+            setShadowLayer(3f * density, 0f, 1f * density, 0xCC000000.toInt())
+            background = bg
+            setPadding(padH, padV, padH, padV)
+            isClickable = false
+            isFocusable = false
+            isLongClickable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            alpha = 0f
+            visibility = View.GONE
+        }
+    }
+
+    private fun updateWatermarkVisibility(show: Boolean) {
+        watermarkView.animate().cancel()
+        if (show) {
+            watermarkView.visibility = View.VISIBLE
+            watermarkView.animate().alpha(1f).setDuration(180L).start()
+        } else {
+            watermarkView.animate()
+                .alpha(0f)
+                .setDuration(140L)
+                .withEndAction {
+                    if (!mainMenuVisible) watermarkView.visibility = View.GONE
+                }
+                .start()
+        }
     }
 
     // ==================== Direct Native IME Keyboard ====================

@@ -38,6 +38,7 @@ void tbShutdown();
 
 // Runtime state queries for Android touch UX
 bool tbIsInMenu();
+bool tbIsMainMenuVisible();
 bool tbIsTextInputActive();
 void tbFlushSaves();
 void tbRequestQuit();

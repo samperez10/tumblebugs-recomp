@@ -26,7 +26,7 @@ python3 tools/test_lifter.py
 python3 tools/m0_census.py game/game.dll -o work/m0_census.json
 python3 tools/lift.py game/game.dll -o generated --tus 24
 python3 tools/gen_pe_image.py game/game.dll -o generated
-python3 tools/extract_assets.py game/Tumblebugs.exe --out-res android/app/src/main/res
+python3 tools/extract_assets.py game/Tumblebugs.exe -o android/app/src/main/res
 
 # 2. Build & run host runtime unit tests + headless game boot test
 cmake -S . -B build_host -G Ninja -DCMAKE_BUILD_TYPE=Release

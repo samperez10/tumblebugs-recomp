@@ -31,7 +31,9 @@ android {
 
     sourceSets {
         main {
-            res.srcDirs = ['src/main/res-fallback', 'src/main/res']
+            res.srcDirs = file('src/main/res/mipmap-mdpi/ic_launcher.png').exists()
+                ? ['src/main/res']
+                : ['src/main/res', 'src/main/res-fallback']
         }
     }
 

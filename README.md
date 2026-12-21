@@ -1,6 +1,28 @@
-# tumblebugs-recomp
+# Tumblebugs Android Port (`tumblebugs-recomp`)
 
-Standalone native ARM64 (`arm64-v8a`) Android port of **Tumblebugs** (2005). Install the APK from the `latest-apk` release and play.
+Standalone native **Android ARM64 (`arm64-v8a`)** port of **Tumblebugs** (Wildfire Studios / GameHouse, 2005) — the classic backyard match-3 marble shooter puzzle game, running natively on Android via static x86-to-C11 recompilation with OpenGL ES 2.0 graphics, full audio, and fullscreen 1:1 touch controls.
+
+## Game Details
+
+| Field | Details |
+|---|---|
+| Title | Tumblebugs |
+| Original Release | 2005 (Windows PC) |
+| Developer / Publisher | Wildfire Studios / GameHouse (RealNetworks) |
+| Genre | Match-3 / Marble Shooter Puzzle |
+| Android Target | Android 7.0+ (`arm64-v8a`, fullscreen OpenGL ES 2.0) |
+| Game Modes | Story Mode (4 backyards, 12 levels), Time Trial Mode, Bonus Rounds |
+| Content | Full retail game (39 maps, profiles, high scores, music & SFX) |
+
+## About Tumblebugs
+
+The Evil Black Bug Empire is marching through the neighborhood backyards, capturing Tumblebugs and herding them underground. Playing as **Tumble**, you launch colored helper bugs to form chains of three or more and free your friends before they reach the Black Bugs' lair.
+
+Progress through **Story Mode** across four backyards (12 levels with multiple rounds and comic story interludes) or test your endurance on unlocked maps in **Time Trial Mode**. Collect power-ups along the way — including **Rewind**, **Stop**, **Fast Forward**, **Ballistic Bugs**, **Wild Bugs**, **Star Bug**, **Blossom Bug**, **Color Burst**, and **E-X-T-R-A** letters — and chain combos and gap shots for high scores.
+
+## Download & Install
+
+Download the self-contained ARM64 APK (`tumblebugs-arm64-debug.apk`) from the [`latest-apk`](https://github.com/samperez10/tumblebugs-recomp/releases/tag/latest-apk) release and install it on any ARM64 Android 7.0+ device.
 
 ## Controls
 
@@ -18,7 +40,7 @@ Standalone native ARM64 (`arm64-v8a`) Android port of **Tumblebugs** (2005). Ins
 
 ## Build from Source
 
-Requires the `game/` folder (`game.dll`, `Tumblebugs.exe`, `media/`), which CI pulls automatically from release `assets-v1`.
+Building locally requires the retail `game/` folder (`game.dll`, `Tumblebugs.exe`, `media/`), which CI fetches automatically from release `assets-v1`.
 
 ### Host
 

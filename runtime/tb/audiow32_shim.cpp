@@ -154,15 +154,14 @@ void maCallback(ma_device* dev, void* pOut, const void* /*pIn*/, ma_uint32 frame
     mixLocked(*s, static_cast<float*>(pOut), frameCount);
 }
 
-void stopDeviceLocked(AudioState& s) {
-    if (s.deviceStarted) {
-        ma_device_uninit(&s.device);
-        s.deviceStarted = false;
+void startDeviceUnlocked(AudioState& s) {
+    bool shouldStart = false;
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (!s.headless && !s.deviceStarted) shouldStart = true;
     }
-}
+    if (!shouldStart) return;
 
-void startDeviceLocked(AudioState& s) {
-    if (s.headless || s.deviceStarted) return;
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
     cfg.playback.format = ma_format_f32;
     cfg.playback.channels = 2;
@@ -171,10 +170,24 @@ void startDeviceLocked(AudioState& s) {
     cfg.pUserData = &s;
     if (ma_device_init(nullptr, &cfg, &s.device) == MA_SUCCESS) {
         if (ma_device_start(&s.device) == MA_SUCCESS) {
+            std::lock_guard<std::mutex> lk(s.mu);
             s.deviceStarted = true;
         } else {
             ma_device_uninit(&s.device);
         }
+    }
+}
+
+void stopDeviceUnlocked(AudioState& s) {
+    bool wasStarted = false;
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        wasStarted = s.deviceStarted;
+        s.deviceStarted = false;
+        s.audioOpen = false;
+    }
+    if (wasStarted) {
+        ma_device_uninit(&s.device);
     }
 }
 
@@ -192,8 +205,8 @@ void audiow32SetPaused(bool paused) {
 
 void audiow32Shutdown() {
     auto& s = aud();
+    stopDeviceUnlocked(s);
     std::lock_guard<std::mutex> lk(s.mu);
-    stopDeviceLocked(s);
     s.voices.clear();
     for (auto& kv : s.waves) {
         if (kv.second.guestDataVa) guestArena().free(kv.second.guestDataVa);
@@ -244,14 +257,16 @@ void imp_audiow32_ord_103(CpuContext* ctx) {
 void imp_audiow32_ord_106(CpuContext* ctx) {
     auto& s = tb::aud();
     uint32_t infoVa = tb::w32_arg(ctx, 0);
-    std::lock_guard<std::mutex> lk(s.mu);
-    if (infoVa) {
-        mem_wr32(ctx->mem, infoVa + 0, 0u);                  // nDeviceId = 0
-        mem_wr16(ctx->mem, infoVa + 4, tb::kSealFmt16Bit | tb::kSealFmtStereo);
-        mem_wr32(ctx->mem, infoVa + 8, tb::kOutputSampleRate);
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (infoVa) {
+            mem_wr32(ctx->mem, infoVa + 0, 0u);                  // nDeviceId = 0
+            mem_wr16(ctx->mem, infoVa + 4, tb::kSealFmt16Bit | tb::kSealFmtStereo);
+            mem_wr32(ctx->mem, infoVa + 8, tb::kOutputSampleRate);
+        }
+        s.audioOpen = true;
     }
-    s.audioOpen = true;
-    tb::startDeviceLocked(s);
+    tb::startDeviceUnlocked(s);
     tb::w32_ret(ctx, 1, 0u);
 }
 

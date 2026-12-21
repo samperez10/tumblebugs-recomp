@@ -9,6 +9,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__ANDROID__) && defined(TB_ANDROID_APP)
+#include <android/log.h>
+#endif
 
 namespace tb {
 
@@ -74,7 +77,9 @@ bool VfsWin32::init(const std::string& assetDir, const std::string& saveDir) {
 
 #if defined(__ANDROID__) && defined(TB_ANDROID_APP)
 void VfsWin32::indexAndroidAssetsLocked(const std::string& relSubdir) {
-    std::string dirPath = relSubdir.empty() ? assetSubdir_ : (assetSubdir_ + "/" + relSubdir);
+    std::string dirPath = assetSubdir_.empty()
+        ? relSubdir
+        : (relSubdir.empty() ? assetSubdir_ : (assetSubdir_ + "/" + relSubdir));
     AAssetDir* dir = AAssetManager_openDir(assetMgr_, dirPath.c_str());
     if (!dir) return;
     while (const char* name = AAssetDir_getNextFileName(dir)) {
@@ -101,6 +106,9 @@ bool VfsWin32::initAndroid(AAssetManager* mgr, const std::string& assetSubdir, c
         indexAndroidAssetsLocked("media");
         indexAndroidAssetsLocked("media/sfx");
         indexAndroidAssetsLocked("sfx");
+        __android_log_print(ANDROID_LOG_INFO, "Tumblebugs",
+                            "VfsWin32::initAndroid indexed %zu APK assets (subdir='%s')",
+                            androidAssetIndex_.size(), assetSubdir_.c_str());
     }
     return true;
 }
@@ -504,20 +512,27 @@ std::vector<std::string> VfsWin32::findMatching(const std::string& winPattern) {
 #if defined(__ANDROID__) && defined(TB_ANDROID_APP)
     std::lock_guard<std::mutex> lk(mu_);
     std::string lowDir = toLowerAscii(dirRel);
-    for (const auto& kv : androidAssetIndex_) {
-        const std::string& relLow = kv.first;
-        std::string dPart, fPart;
-        size_t sl = relLow.find_last_of('/');
-        if (sl == std::string::npos) {
-            fPart = relLow;
-        } else {
-            dPart = relLow.substr(0, sl);
-            fPart = relLow.substr(sl + 1);
+    std::string altDir = lowDir.empty() ? "media" : ("media/" + lowDir);
+    auto scanAndroidDir = [&](const std::string& targetDir) {
+        for (const auto& kv : androidAssetIndex_) {
+            const std::string& relLow = kv.first;
+            std::string dPart, fPart;
+            size_t sl = relLow.find_last_of('/');
+            if (sl == std::string::npos) {
+                fPart = relLow;
+            } else {
+                dPart = relLow.substr(0, sl);
+                fPart = relLow.substr(sl + 1);
+            }
+            if (dPart == targetDir && wildcardMatch(pat.c_str(), fPart.c_str())) {
+                size_t origSl = kv.second.find_last_of('/');
+                addUnique(origSl == std::string::npos ? kv.second : kv.second.substr(origSl + 1));
+            }
         }
-        if (dPart == lowDir && wildcardMatch(pat.c_str(), fPart.c_str())) {
-            size_t origSl = kv.second.find_last_of('/');
-            addUnique(origSl == std::string::npos ? kv.second : kv.second.substr(origSl + 1));
-        }
+    };
+    scanAndroidDir(lowDir);
+    if (results.empty() && lowDir.rfind("media", 0) != 0) {
+        scanAndroidDir(altDir);
     }
 #endif
 

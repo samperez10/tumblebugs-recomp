@@ -4,6 +4,7 @@
 
 #ifdef TB_ANDROID_APP
 #include <GLES2/gl2.h>
+#include <android/log.h>
 #endif
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -219,10 +221,11 @@ struct TexUnit {
 };
 
 struct Gl1State {
+    std::recursive_mutex mu;
     int logicalW = 1024;
     int logicalH = 768;
-    int surfW = 1024;
-    int surfH = 768;
+    int surfW = 0;
+    int surfH = 0;
     bool aspectFill = false;
     int vpX = 0, vpY = 0, vpW = 1024, vpH = 768;
 
@@ -294,6 +297,7 @@ struct Gl1State {
     GLint uEnvMode0 = -1, uEnvMode1 = -1;
     GLint uAlphaTest = -1, uAlphaFunc = -1, uAlphaRef = -1;
     GLuint whiteTex = 0;
+    std::vector<GLuint> pendingDeleteGlesIds;
     void (*swapCallback)() = nullptr;
 #endif
 };
@@ -532,6 +536,10 @@ void syncGlesTexture(Texture2D& t) {
 
 void drawTrianglesGles2(Gl1State& g, const std::vector<GlVertex>& tris) {
     if (!g.glesReady || tris.empty()) return;
+    if (!g.pendingDeleteGlesIds.empty()) {
+        glDeleteTextures(static_cast<GLsizei>(g.pendingDeleteGlesIds.size()), g.pendingDeleteGlesIds.data());
+        g.pendingDeleteGlesIds.clear();
+    }
     glUseProgram(g.prog);
 
     Mat4 mvp = matMul(g.projStack.back(), g.mvStack.back());
@@ -590,14 +598,22 @@ void drawTrianglesGles2(Gl1State& g, const std::vector<GlVertex>& tris) {
 
     const GLsizei stride = sizeof(GlVertex);
     const auto* base = reinterpret_cast<const uint8_t*>(tris.data());
-    glEnableVertexAttribArray(static_cast<GLuint>(g.aPos));
-    glEnableVertexAttribArray(static_cast<GLuint>(g.aUv0));
-    glEnableVertexAttribArray(static_cast<GLuint>(g.aUv1));
-    glEnableVertexAttribArray(static_cast<GLuint>(g.aCol));
-    glVertexAttribPointer(static_cast<GLuint>(g.aPos), 3, GL_FLOAT, GL_FALSE, stride, base + offsetof(GlVertex, x));
-    glVertexAttribPointer(static_cast<GLuint>(g.aUv0), 2, GL_FLOAT, GL_FALSE, stride, base + offsetof(GlVertex, u0));
-    glVertexAttribPointer(static_cast<GLuint>(g.aUv1), 2, GL_FLOAT, GL_FALSE, stride, base + offsetof(GlVertex, u1));
-    glVertexAttribPointer(static_cast<GLuint>(g.aCol), 4, GL_FLOAT, GL_FALSE, stride, base + offsetof(GlVertex, r));
+    if (g.aPos >= 0) {
+        glEnableVertexAttribArray(static_cast<GLuint>(g.aPos));
+        glVertexAttribPointer(static_cast<GLuint>(g.aPos), 3, GL_FLOAT, GL_FALSE, stride, base + offsetof(GlVertex, x));
+    }
+    if (g.aUv0 >= 0) {
+        glEnableVertexAttribArray(static_cast<GLuint>(g.aUv0));
+        glVertexAttribPointer(static_cast<GLuint>(g.aUv0), 2, GL_FLOAT, GL_FALSE, stride, base + offsetof(GlVertex, u0));
+    }
+    if (g.aUv1 >= 0) {
+        glEnableVertexAttribArray(static_cast<GLuint>(g.aUv1));
+        glVertexAttribPointer(static_cast<GLuint>(g.aUv1), 2, GL_FLOAT, GL_FALSE, stride, base + offsetof(GlVertex, u1));
+    }
+    if (g.aCol >= 0) {
+        glEnableVertexAttribArray(static_cast<GLuint>(g.aCol));
+        glVertexAttribPointer(static_cast<GLuint>(g.aCol), 4, GL_FLOAT, GL_FALSE, stride, base + offsetof(GlVertex, r));
+    }
 
     glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(tris.size()));
 }
@@ -763,6 +779,7 @@ void drawTrianglesSoftware(Gl1State& g, const std::vector<GlVertex>& tris) {
 
 void submitTriangles(Gl1State& g, const std::vector<GlVertex>& tris) {
     if (tris.empty()) return;
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
     ++g.drawCalls;
 #ifdef TB_ANDROID_APP
     drawTrianglesGles2(g, tris);
@@ -1019,6 +1036,7 @@ void gl_glGenTextures(CpuContext* ctx) {
     int32_t n = static_cast<int32_t>(w32_arg(ctx, 0));
     uint32_t outVa = w32_arg(ctx, 1);
     auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
     for (int32_t i = 0; i < n; ++i) {
         uint32_t id = g.nextTexId++;
         g.textures[id] = Texture2D{};
@@ -1030,12 +1048,13 @@ void gl_glDeleteTextures(CpuContext* ctx) {
     int32_t n = static_cast<int32_t>(w32_arg(ctx, 0));
     uint32_t inVa = w32_arg(ctx, 1);
     auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
     for (int32_t i = 0; i < n && inVa; ++i) {
         uint32_t id = mem_rd32(ctx->mem, inVa + static_cast<uint32_t>(i * 4));
         auto it = g.textures.find(id);
         if (it != g.textures.end()) {
 #ifdef TB_ANDROID_APP
-            if (g.glesReady && it->second.glesId) glDeleteTextures(1, &it->second.glesId);
+            if (it->second.glesId) g.pendingDeleteGlesIds.push_back(it->second.glesId);
 #endif
             g.textures.erase(it);
         }
@@ -1044,11 +1063,13 @@ void gl_glDeleteTextures(CpuContext* ctx) {
 }
 void gl_glBindTexture(CpuContext* ctx) {
     auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
     g.units[g.activeTexUnit].boundTex = w32_arg(ctx, 1);
     w32_ret(ctx, 2, 0u);
 }
 void gl_glTexParameterf(CpuContext* ctx) {
     auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
     uint32_t pn = w32_arg(ctx, 1);
     uint32_t val = static_cast<uint32_t>(argF32(ctx, 2));
     auto it = g.textures.find(g.units[g.activeTexUnit].boundTex);
@@ -1062,6 +1083,7 @@ void gl_glTexParameterf(CpuContext* ctx) {
 }
 void gl_glTexParameteri(CpuContext* ctx) {
     auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
     uint32_t pn = w32_arg(ctx, 1);
     uint32_t val = w32_arg(ctx, 2);
     auto it = g.textures.find(g.units[g.activeTexUnit].boundTex);
@@ -1127,6 +1149,7 @@ void gl_glTexImage2D(CpuContext* ctx) {
     uint32_t fmt = w32_arg(ctx, 6);
     uint32_t pxVa = w32_arg(ctx, 8);
     auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
     if (level == 0 && w > 0 && h > 0 && w <= 4096 && h <= 4096) {
         auto& tex = g.textures[g.units[g.activeTexUnit].boundTex];
         tex.width = w;
@@ -1150,6 +1173,7 @@ void gl_glTexSubImage2D(CpuContext* ctx) {
     uint32_t fmt = w32_arg(ctx, 6);
     uint32_t pxVa = w32_arg(ctx, 8);
     auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
     auto it = g.textures.find(g.units[g.activeTexUnit].boundTex);
     if (level == 0 && it != g.textures.end() && pxVa && w > 0 && h > 0) {
         auto& tex = it->second;
@@ -1307,10 +1331,11 @@ void pushPngChunk(std::vector<uint8_t>& out, const char tag[4], const std::vecto
 
 void gl1Init(int logicalWidth, int logicalHeight) {
     auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
     g.logicalW = logicalWidth;
     g.logicalH = logicalHeight;
-    g.surfW = logicalWidth;
-    g.surfH = logicalHeight;
+    if (g.surfW <= 0) g.surfW = logicalWidth;
+    if (g.surfH <= 0) g.surfH = logicalHeight;
     g.vpX = 0; g.vpY = 0; g.vpW = logicalWidth; g.vpH = logicalHeight;
     g.mvStack = {Mat4::identity()};
     g.projStack = {Mat4::identity()};
@@ -1327,16 +1352,19 @@ void gl1Init(int logicalWidth, int logicalHeight) {
 
 void gl1ResizeSurface(int surfWidth, int surfHeight, bool aspectFill) {
     auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
     g.surfW = std::max(1, surfWidth);
     g.surfH = std::max(1, surfHeight);
     g.aspectFill = aspectFill;
 }
 
 void gl1Shutdown() {
+    auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
 #ifdef TB_ANDROID_APP
     gl1DestroyGles2();
 #endif
-    gls().textures.clear();
+    g.textures.clear();
 }
 
 void gl1SetHideCursor(bool hide) {
@@ -1493,7 +1521,7 @@ GLuint compileGlShader(GLenum type, const char* src) {
     if (!ok) {
         char log[512] = {};
         glGetShaderInfoLog(s, sizeof(log) - 1, nullptr, log);
-        std::fprintf(stderr, "[GL1->GLES2] shader compile error: %s\n", log);
+        __android_log_print(ANDROID_LOG_ERROR, "Tumblebugs", "[GL1->GLES2] shader compile error: %s", log);
     }
     return s;
 }
@@ -1501,6 +1529,10 @@ GLuint compileGlShader(GLenum type, const char* src) {
 
 void gl1InitGles2() {
     auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
+    if (g.prog) { glDeleteProgram(g.prog); g.prog = 0; }
+    if (g.whiteTex) { glDeleteTextures(1, &g.whiteTex); g.whiteTex = 0; }
+    g.pendingDeleteGlesIds.clear();
     const char* vsSrc =
         "attribute vec3 a_pos;\n"
         "attribute vec2 a_uv0;\n"
@@ -1562,6 +1594,13 @@ void gl1InitGles2() {
     glAttachShader(g.prog, vs);
     glAttachShader(g.prog, fs);
     glLinkProgram(g.prog);
+    GLint linked = 0;
+    glGetProgramiv(g.prog, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char log[512] = {};
+        glGetProgramInfoLog(g.prog, sizeof(log) - 1, nullptr, log);
+        __android_log_print(ANDROID_LOG_ERROR, "Tumblebugs", "[GL1->GLES2] program link error: %s", log);
+    }
     glDeleteShader(vs);
     glDeleteShader(fs);
 
@@ -1597,9 +1636,11 @@ void gl1InitGles2() {
 
 void gl1DestroyGles2() {
     auto& g = gls();
+    std::lock_guard<std::recursive_mutex> lk(g.mu);
     g.glesReady = false;
     g.prog = 0;
     g.whiteTex = 0;
+    g.pendingDeleteGlesIds.clear();
     for (auto& kv : g.textures) {
         kv.second.glesId = 0;
         kv.second.dirty = true;

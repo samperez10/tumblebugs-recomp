@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Tumblebugs.Fullscreen" parent="Theme.AppCompat.NoActionBar">
+    <style name="Theme.Tumblebugs.Fullscreen" parent="android:Theme.NoTitleBar.Fullscreen">
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowContentOverlay">@null</item>
-        <item name="android:colorBackground">#0F1712</item>
+        <item name="android:colorBackground">#0B1810</item>
     </style>
 </resources>

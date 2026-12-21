@@ -42,8 +42,16 @@ import kotlin.math.roundToInt
 class GameActivity : Activity(), SurfaceHolder.Callback {
 
     companion object {
+        private var nativeLoaded = false
+        private var nativeLoadError: String? = null
+
         init {
-            System.loadLibrary("tumblebugs_native")
+            try {
+                System.loadLibrary("tumblebugs")
+                nativeLoaded = true
+            } catch (t: Throwable) {
+                nativeLoadError = t.toString()
+            }
         }
 
         private const val GAME_W = 1024
@@ -155,6 +163,16 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
 
         prefs = GamePrefs(this)
         saveManager = SaveManager(this)
+
+        if (!nativeLoaded) {
+            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Tumblebugs Native Library Error")
+                .setMessage("Failed to load libtumblebugs.so:\n${nativeLoadError ?: "unknown error"}")
+                .setCancelable(false)
+                .setPositiveButton("Close") { _, _ -> finish() }
+                .show()
+            return
+        }
 
         buildLayout()
         setContentView(rootFrame)
@@ -991,6 +1009,7 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
     // ==================== SurfaceHolder.Callback & Lifecycle ====================
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        if (!nativeLoaded) return
         val w = surfaceView.width.coerceAtLeast(1024)
         val h = surfaceView.height.coerceAtLeast(768)
         nativeSurfaceCreated(holder.surface, w, h)
@@ -1003,10 +1022,12 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        if (!nativeLoaded) return
         nativeSurfaceChanged(width, height)
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (!nativeLoaded) return
         nativeSurfaceDestroyed()
     }
 

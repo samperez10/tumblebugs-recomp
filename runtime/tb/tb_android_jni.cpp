@@ -256,7 +256,11 @@ Java_com_tumblebugs_android_GameActivity_nativeStartGame(
             LOGE("tbBoot failed!");
             return;
         }
-        LOGI("tbBoot OK — entering main loop");
+        {
+            std::lock_guard<std::mutex> lk(bRef.mu);
+            tb::gl1ResizeSurface(bRef.surfWidth, bRef.surfHeight, bRef.aspectFill);
+        }
+        LOGI("tbBoot OK (surf=%dx%d) — entering main loop", bRef.surfWidth, bRef.surfHeight);
 
         while (!bRef.quit.load(std::memory_order_acquire)) {
             if (tb::win32IsPaused()) {

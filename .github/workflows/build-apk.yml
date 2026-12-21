@@ -1,0 +1,130 @@
+name: Build Tumblebugs Android ARM64 APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python & lifter dependencies
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pefile capstone pillow
+
+      - name: Run lifter unit tests
+        run: python3 tools/test_lifter.py
+
+      - name: Download private game assets from release assets-v1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/tb-assets
+          gh release download assets-v1 -p "tb-assets.tar" -D /tmp/tb-assets
+          tar -xf /tmp/tb-assets/tb-assets.tar -C /tmp/tb-assets
+          ls -la /tmp/tb-assets/game
+
+      - name: Lift game.dll, generate PE image & extract launcher icons
+        run: |
+          python3 tools/m0_census.py /tmp/tb-assets/game/game.dll -o work/m0_census.json
+          python3 tools/lift.py /tmp/tb-assets/game/game.dll -o generated --tus 24
+          python3 tools/gen_pe_image.py /tmp/tb-assets/game/game.dll -o generated
+          python3 tools/extract_assets.py /tmp/tb-assets/game/Tumblebugs.exe --out-res android/app/src/main/res
+
+      - name: Build & run host verification tests (runtime unit tests + headless game boot)
+        run: |
+          cmake -S . -B build_host -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build_host -j$(nproc)
+          ./build_host/runtime_unit_tests
+          ./build_host/tb_host_test --game-dir /tmp/tb-assets/game --save-dir /tmp/ci_tb_save --frames 90 --dump-png /tmp/tb_ci_frame.png
+
+      - name: Stage bundled APK media assets (excluding x86 PE binaries)
+        run: |
+          rm -rf android/app/src/main/assets/media
+          mkdir -p android/app/src/main/assets/media
+          cp -r /tmp/tb-assets/game/media/. android/app/src/main/assets/media/
+          if [ -f /tmp/tb-assets/game/license.txt ]; then
+            cp /tmp/tb-assets/game/license.txt android/app/src/main/assets/
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
+
+      - name: Install Android NDK 26.1.10909125 & CMake 3.22.1
+        run: |
+          yes | "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "ndk;26.1.10909125" "cmake;3.22.1" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+
+      - name: Prepare persistent APK signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is missing! Refusing to sign with an ephemeral debug key."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/tumblebugs.p12
+          chmod 600 /tmp/tumblebugs.p12
+
+      - name: Build ARM64 Debug APK (persistently signed, auto-versioned)
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: /tmp/tumblebugs.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK signature & monotonic version
+        env:
+          EXPECTED_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
+          EXPECTED_VC: ${{ github.run_number }}
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          BT="${ANDROID_SDK_ROOT}/build-tools/34.0.0"
+          CERT_OUT=$("$BT/apksigner" verify --print-certs "$APK")
+          echo "$CERT_OUT"
+          ACTUAL_SHA256=$(echo "$CERT_OUT" | grep -i "Signer #1 certificate SHA-256 digest:" | awk '{print tolower($NF)}')
+          echo "Signer SHA-256: $ACTUAL_SHA256 (expected: $EXPECTED_SHA256)"
+          if [ -n "$EXPECTED_SHA256" ] && [ "$ACTUAL_SHA256" != "$(echo "$EXPECTED_SHA256" | tr 'A-Z' 'a-z')" ]; then
+            echo "ERROR: APK signing certificate mismatch!"
+            exit 1
+          fi
+          BADGING=$("$BT/aapt2" dump badging "$APK" | head -n 1)
+          echo "$BADGING"
+          echo "$BADGING" | grep -q "versionCode='${EXPECTED_VC}'"
+          echo "$BADGING" | grep -q "versionName='1.0.${EXPECTED_VC}'"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f /tmp/tumblebugs.p12
+
+      - name: Upload APK to rolling release (latest-apk)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk tumblebugs-arm64-debug.apk
+          ls -lh tumblebugs-arm64-debug.apk
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk tumblebugs-arm64-debug.apk --clobber
+          else
+            gh release create latest-apk tumblebugs-arm64-debug.apk --title "Latest Tumblebugs ARM64 APK" --notes "Automated CI build (v1.0.${{ github.run_number }})"
+          fi

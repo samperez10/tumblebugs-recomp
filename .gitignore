@@ -1,0 +1,22 @@
+# Copyrighted retail game binaries & media (never commit)
+game/
+android/app/src/main/assets/
+android/app/src/main/res/mipmap-*/ic_launcher.png
+
+# Generated recompilation outputs & build trees
+generated/
+build_host/
+work/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+
+# Python & misc artifacts
+__pycache__/
+*.pyc
+*.apk
+*.p12
+*.jks
+*.log

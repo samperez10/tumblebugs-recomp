@@ -1,0 +1,88 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.tumblebugs.android'
+    compileSdk 34
+
+    def ciVersionCode = (System.getenv("APP_VERSION_CODE") ?: "1").toInteger()
+    def ciVersionName = System.getenv("APP_VERSION_NAME") ?: "1.0.${ciVersionCode}"
+
+    defaultConfig {
+        applicationId "com.tumblebugs.android"
+        minSdk 24
+        targetSdk 34
+        versionCode ciVersionCode
+        versionName ciVersionName
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_STL=c++_shared"
+                cppFlags "-std=c++17 -O2 -DTB_ANDROID_APP=1"
+                cFlags "-std=c11 -O2 -Wno-unused-label -Wno-unused-function -Wno-unused-variable -Wno-parentheses"
+            }
+        }
+    }
+
+    sourceSets {
+        main {
+            res.srcDirs = ['src/main/res-fallback', 'src/main/res']
+        }
+    }
+
+    androidResources {
+        // Store media files uncompressed for fast zero-copy AAsset_openFileDescriptor access
+        noCompress += ["apt", "ogg", "xml"]
+    }
+
+    def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+    signingConfigs {
+        if (ksPath && file(ksPath).exists()) {
+            persistent {
+                storeFile file(ksPath)
+                storeType "PKCS12"
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            if (signingConfigs.findByName("persistent") != null) {
+                signingConfig signingConfigs.persistent
+            }
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.findByName("persistent") ?: signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'androidx.core:core-ktx:1.12.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+}

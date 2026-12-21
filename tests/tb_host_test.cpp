@@ -4,7 +4,9 @@
 #include "../runtime/tb/gl1_shim.h"
 #include "../runtime/tb/tb_bootstrap.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -39,10 +41,80 @@ static void hostCrashHandler(int sig, siginfo_t* info, void* uctx) {
     _exit(128 + sig);
 }
 
+struct AudioCapture {
+    bool recordPcm = false;
+    std::vector<int16_t> pcm;
+    double sumSq = 0.0;
+    double diffSq = 0.0;
+    float peak = 0.0f;
+    float prevL = 0.0f;
+    bool hasPrev = false;
+    uint64_t totalFrames = 0;
+    uint64_t activeFrames = 0;
+    uint64_t nanCount = 0;
+
+    void ingest(const float* interleavedStereo, uint32_t frameCount) {
+        for (uint32_t i = 0; i < frameCount; ++i) {
+            float l = interleavedStereo[i * 2 + 0];
+            float r = interleavedStereo[i * 2 + 1];
+            if (!std::isfinite(l) || !std::isfinite(r)) {
+                ++nanCount;
+                l = r = 0.0f;
+            }
+            float a = std::max(std::fabs(l), std::fabs(r));
+            if (a > peak) peak = a;
+            if (a > 1e-4f) {
+                sumSq += static_cast<double>(l) * l;
+                if (hasPrev) {
+                    double d = static_cast<double>(l) - prevL;
+                    diffSq += d * d;
+                }
+                ++activeFrames;
+            }
+            prevL = l;
+            hasPrev = true;
+            ++totalFrames;
+            if (recordPcm) {
+                pcm.push_back(static_cast<int16_t>(std::clamp(l, -1.0f, 1.0f) * 32767.0f));
+                pcm.push_back(static_cast<int16_t>(std::clamp(r, -1.0f, 1.0f) * 32767.0f));
+            }
+        }
+    }
+
+    bool writeWav(const std::string& path) const {
+        FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) return false;
+        const uint32_t dataBytes = static_cast<uint32_t>(pcm.size() * sizeof(int16_t));
+        const uint32_t riffSize = 36u + dataBytes;
+        const uint16_t audioFmt = 1u, channels = 2u, bits = 16u;
+        const uint32_t sampleRate = 44100u;
+        const uint32_t byteRate = sampleRate * channels * (bits / 8u);
+        const uint16_t blockAlign = channels * (bits / 8u);
+        std::fwrite("RIFF", 1, 4, f); std::fwrite(&riffSize, 4, 1, f);
+        std::fwrite("WAVEfmt ", 1, 8, f);
+        uint32_t fmtSize = 16u;
+        std::fwrite(&fmtSize, 4, 1, f);
+        std::fwrite(&audioFmt, 2, 1, f);
+        std::fwrite(&channels, 2, 1, f);
+        std::fwrite(&sampleRate, 4, 1, f);
+        std::fwrite(&byteRate, 4, 1, f);
+        std::fwrite(&blockAlign, 2, 1, f);
+        std::fwrite(&bits, 2, 1, f);
+        std::fwrite("data", 1, 4, f);
+        std::fwrite(&dataBytes, 4, 1, f);
+        if (!pcm.empty()) std::fwrite(pcm.data(), sizeof(int16_t), pcm.size(), f);
+        std::fclose(f);
+        return true;
+    }
+};
+
+static AudioCapture g_audioCap;
+
 static void stepFrames(int count, int sleepMs, float* audioScratch) {
     for (int i = 0; i < count; ++i) {
         if (!tb::tbStepFrame()) break;
-        tb::audiow32MixFrames(audioScratch, 512);
+        tb::audiow32MixFrames(audioScratch, 735);  // ~1/60s at 44100 Hz
+        g_audioCap.ingest(audioScratch, 735);
         if (sleepMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
     }
 }
@@ -92,6 +164,7 @@ int main(int argc, char** argv) {
     std::string dumpPng;
     std::string dumpMenuPng;
     std::string dumpGameplayPng;
+    std::string dumpWav;
     int maxFrames = 95;
     int sleepMs = 16;
     bool playtest = false;
@@ -102,10 +175,12 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--dump-png") == 0 && i + 1 < argc) dumpPng = argv[++i];
         else if (std::strcmp(argv[i], "--dump-menu-png") == 0 && i + 1 < argc) dumpMenuPng = argv[++i];
         else if (std::strcmp(argv[i], "--dump-gameplay-png") == 0 && i + 1 < argc) dumpGameplayPng = argv[++i];
+        else if (std::strcmp(argv[i], "--dump-wav") == 0 && i + 1 < argc) dumpWav = argv[++i];
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) maxFrames = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--sleep-ms") == 0 && i + 1 < argc) sleepMs = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--playtest") == 0) playtest = true;
     }
+    g_audioCap.recordPcm = !dumpWav.empty();
 
     std::printf("[tb_host_test] Booting Tumblebugs: gameDir=%s saveDir=%s frames=%d sleepMs=%d playtest=%d\n",
                 gameDir.c_str(), saveDir.c_str(), maxFrames, sleepMs, playtest ? 1 : 0);
@@ -123,18 +198,22 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    float audioScratch[1024];
+    float audioScratch[2048];
     int probeFailures = 0;
     if (!playtest) {
         for (int f = 0; f < maxFrames; ++f) {
             if (!tb::tbStepFrame()) break;
-            tb::audiow32MixFrames(audioScratch, 512);
+            tb::audiow32MixFrames(audioScratch, 735);
+            g_audioCap.ingest(audioScratch, 735);
             if (sleepMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
         }
         if (!dumpPng.empty()) tb::gl1SaveFramePng(dumpPng);
     } else {
-        // 1. Boot through loading screen to Welcome / Name Prompt
-        stepFrames(90, sleepMs, audioScratch);
+        // 1. Boot through loading screen until Welcome / Name Prompt opens (background asset loader thread)
+        for (int wait = 0; wait < 240 && !tb::tbIsTextInputActive(); ++wait) {
+            stepFrames(1, sleepMs, audioScratch);
+        }
+        stepFrames(5, sleepMs, audioScratch);
         logGuiProbe("welcome_dialog", true, true, probeFailures);
         if (!dumpPng.empty()) tb::gl1SaveFramePng(dumpPng);
 
@@ -201,11 +280,26 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (presented == 0 || draws == 0 || nonBlack < 1000 || probeFailures > 0) {
-        std::fprintf(stderr, "[tb_host_test] FAIL: presented=%llu draws=%llu nonBlack=%u probeFailures=%d\n",
+    const double rms = g_audioCap.activeFrames ? std::sqrt(g_audioCap.sumSq / g_audioCap.activeFrames) : 0.0;
+    const double smoothness = (g_audioCap.activeFrames > 1 && rms > 1e-6)
+        ? (std::sqrt(g_audioCap.diffSq / g_audioCap.activeFrames) / rms)
+        : 0.0;
+    if (!dumpWav.empty()) {
+        g_audioCap.writeWav(dumpWav);
+    }
+    std::printf("[tb_host_test] Audio DSP: activeFrames=%llu rms=%.4f peak=%.4f smooth=%.4f nan=%llu\n",
+                static_cast<unsigned long long>(g_audioCap.activeFrames),
+                rms, g_audioCap.peak, smoothness,
+                static_cast<unsigned long long>(g_audioCap.nanCount));
+    std::fflush(stdout);
+
+    bool audioBad = (g_audioCap.nanCount > 0) ||
+                    (g_audioCap.activeFrames > 1000 && (rms < 0.005 || smoothness > 0.85));
+    if (presented == 0 || draws == 0 || nonBlack < 1000 || probeFailures > 0 || audioBad) {
+        std::fprintf(stderr, "[tb_host_test] FAIL: presented=%llu draws=%llu nonBlack=%u probeFailures=%d audioBad=%d\n",
                      static_cast<unsigned long long>(presented),
                      static_cast<unsigned long long>(draws),
-                     nonBlack, probeFailures);
+                     nonBlack, probeFailures, audioBad ? 1 : 0);
         return 2;
     }
     std::printf("[tb_host_test] PASS!\n");

@@ -179,25 +179,39 @@ void testExpatShim(CpuContext* ctx) {
 void testAudiow32Shim(CpuContext* ctx) {
     audiow32SetHeadless(true);
     push32(ctx, 0xDEAD0001u); imp_audiow32_ord_100(ctx); CHECK(ctx->eax == 0);
+
+    // AUDIOINFO is 8 bytes: verify canary at +8 is NOT overwritten by AOpenAudio
     uint32_t infoVa = guestArena().alloc(32, true);
+    mem_wr32(ctx->mem, infoVa + 8u, 0xCAFEBABEu);
     push32(ctx, infoVa); push32(ctx, 0xDEAD0001u); imp_audiow32_ord_106(ctx); CHECK(ctx->eax == 0);
+    CHECK(mem_rd16(ctx->mem, infoVa + 4u) == 0x0101u);  // 16-bit stereo
+    CHECK(mem_rd16(ctx->mem, infoVa + 6u) == 44100u);
+    CHECK(mem_rd32(ctx->mem, infoVa + 8u) == 0xCAFEBABEu);
+
     push32(ctx, 16); push32(ctx, 0xDEAD0001u); imp_audiow32_ord_109(ctx); CHECK(ctx->eax == 0);
 
-    // Create 16-bit mono 22050Hz sine wave
+    // Create 16-bit mono 22050Hz 440Hz sine wave using exact 24-byte SEAL AUDIOWAVE layout
     uint32_t waveVa = guestArena().alloc(64, true);
-    uint32_t nSamples = 1024;
-    mem_wr32(ctx->mem, waveVa + 8, nSamples * 2u);
-    mem_wr32(ctx->mem, waveVa + 20, 22050u);
-    mem_wr16(ctx->mem, waveVa + 24, 0x0001u);  // 16-bit mono
+    const uint32_t nSamples = 1024;
+    const double twoPi = 6.283185307179586;
+    mem_wr32(ctx->mem, waveVa + 8u, nSamples * 2u);   // dwLength in bytes
+    mem_wr16(ctx->mem, waveVa + 20u, 22050u);         // WORD nSampleRate
+    mem_wr16(ctx->mem, waveVa + 22u, 0x0001u);        // WORD wFormat (16-bit mono, non-looping)
+    mem_wr32(ctx->mem, waveVa + 24u, 0u);             // adjacent field outside AUDIOWAVE
     push32(ctx, waveVa); push32(ctx, 0xDEAD0001u); imp_audiow32_ord_115(ctx); CHECK(ctx->eax == 0);
-    uint32_t dataVa = mem_rd32(ctx->mem, waveVa + 0);
+    uint32_t dataVa = mem_rd32(ctx->mem, waveVa + 0u);
     CHECK(dataVa != 0);
     for (uint32_t i = 0; i < nSamples; ++i) {
-        int16_t s = static_cast<int16_t>(std::sin(i * 0.15) * 20000.0);
+        int16_t s = static_cast<int16_t>(std::sin(twoPi * 440.0 * i / 22050.0) * 20000.0);
         mem_wr16(ctx->mem, dataVa + i * 2u, static_cast<uint16_t>(s));
     }
     push32(ctx, nSamples * 2u); push32(ctx, 0); push32(ctx, waveVa); push32(ctx, 0xDEAD0001u);
     imp_audiow32_ord_117(ctx); CHECK(ctx->eax == 0);
+
+    // Mutate looping flag AFTER AWriteAudioData (exactly as game.dll SEALSample::setLooping does)
+    mem_wr32(ctx->mem, waveVa + 12u, 0u);             // dwLoopStart in bytes
+    mem_wr32(ctx->mem, waveVa + 16u, nSamples * 2u);  // dwLoopEnd in bytes
+    mem_wr16(ctx->mem, waveVa + 22u, 0x0011u);        // AUDIO_FORMAT_16BITS | AUDIO_FORMAT_LOOP
 
     uint32_t vOut = guestArena().alloc(8, true);
     push32(ctx, vOut); push32(ctx, 0xDEAD0001u); imp_audiow32_ord_118(ctx); CHECK(ctx->eax == 0);
@@ -208,12 +222,39 @@ void testAudiow32Shim(CpuContext* ctx) {
     push32(ctx, 64); push32(ctx, hVoice); push32(ctx, 0xDEAD0001u); imp_audiow32_ord_126(ctx);
     push32(ctx, hVoice); push32(ctx, 0xDEAD0001u); imp_audiow32_ord_122(ctx);
 
-    float mixBuf[512] = {};
-    audiow32MixFrames(mixBuf, 256);
-    CHECK(audiow32NonSilentSamples() > 100);
+    // Mix 1000 frames @ 44100Hz (~0.0227s of 440Hz -> ~20 zero crossings) and verify smooth sine fidelity
+    float mixBuf[2000] = {};
+    audiow32MixFrames(mixBuf, 1000);
+    CHECK(audiow32NonSilentSamples() > 1000);
+
+    double sumSq = 0.0, diffSq = 0.0;
+    int zeroCrossings = 0;
+    for (int i = 0; i < 1000; ++i) {
+        double s = mixBuf[i * 2];
+        sumSq += s * s;
+        if (i > 0) {
+            double p = mixBuf[(i - 1) * 2];
+            double d = s - p;
+            diffSq += d * d;
+            if ((p <= 0.0 && s > 0.0) || (p >= 0.0 && s < 0.0)) ++zeroCrossings;
+        }
+    }
+    double rms = std::sqrt(sumSq / 1000.0);
+    double smoothness = std::sqrt(diffSq / 999.0) / std::max(rms, 1e-6);
+    // Expected: rms ~ 0.43, zeroCrossings ~ 20 (for 440Hz over 1000/44100 s), smoothness ~ 0.063 (<< 0.2)
+    CHECK(rms > 0.30 && rms < 0.60);
+    CHECK(zeroCrossings >= 16 && zeroCrossings <= 24);
+    CHECK(smoothness < 0.20);
+
+    // Mix well past totalFrames (1024 source frames = 2048 output frames) and verify voice is STILL looping
+    for (int k = 0; k < 4; ++k) audiow32MixFrames(mixBuf, 1000);
+    uint32_t stOut = guestArena().alloc(8, true);
+    push32(ctx, stOut); push32(ctx, hVoice); push32(ctx, 0xDEAD0001u); imp_audiow32_ord_132(ctx);
+    CHECK(mem_rd32(ctx->mem, stOut) == 0u);  // 0 = still playing (looped cleanly)
 
     push32(ctx, 0xDEAD0001u); imp_audiow32_ord_107(ctx);
-    std::printf("[PASS] testAudiow32Shim (non-silent samples=%llu)\n",
+    std::printf("[PASS] testAudiow32Shim (rms=%.3f zc=%d smooth=%.4f nonSilent=%llu)\n",
+                rms, zeroCrossings, smoothness,
                 static_cast<unsigned long long>(audiow32NonSilentSamples()));
 }
 

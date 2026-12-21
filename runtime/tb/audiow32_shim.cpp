@@ -19,16 +19,38 @@
 #include <unordered_map>
 #include <vector>
 
+#if defined(TB_ANDROID_APP)
+#include <android/log.h>
+#define TB_AUD_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "TumblebugsAudio", __VA_ARGS__)
+#define TB_AUD_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "TumblebugsAudio", __VA_ARGS__)
+#else
+#define TB_AUD_LOGI(...) do { std::fprintf(stderr, "[audio] " __VA_ARGS__); std::fprintf(stderr, "\n"); } while (0)
+#define TB_AUD_LOGE(...) do { std::fprintf(stderr, "[audio ERR] " __VA_ARGS__); std::fprintf(stderr, "\n"); } while (0)
+#endif
+
 namespace tb {
 
 namespace {
 
-// SEAL 1.x format flags (audio.h)
+// Exact SEAL 1.x format bitmasks (verified in game.dll sub_100a2f3a/sub_100a2f9f/sub_100a3601
+// and audiow32.dll PrimeVoice @ 0x10006b30):
+//   AUDIOWAVE (24 bytes):
+//     +0x00 LPBYTE lpData
+//     +0x04 DWORD  dwHandle
+//     +0x08 DWORD  dwLength    (in BYTES)
+//     +0x0C DWORD  dwLoopStart (in BYTES)
+//     +0x10 DWORD  dwLoopEnd   (in BYTES)
+//     +0x14 WORD   nSampleRate (uint16_t Hz)
+//     +0x16 WORD   wFormat     (uint16_t flags below)
+//   AUDIOINFO (8 bytes):
+//     +0x00 UINT   nDeviceId
+//     +0x04 WORD   wFormat
+//     +0x06 WORD   nSampleRate
 constexpr uint16_t kSealFmt16Bit   = 0x0001u;
-constexpr uint16_t kSealFmtLoop    = 0x0002u;
-constexpr uint16_t kSealFmtBidi    = 0x0004u;
-constexpr uint16_t kSealFmtReverse = 0x0008u;
-constexpr uint16_t kSealFmtStereo  = 0x0010u;
+constexpr uint16_t kSealFmtLoop    = 0x0010u;
+constexpr uint16_t kSealFmtBidi    = 0x0020u;
+constexpr uint16_t kSealFmtReverse = 0x0080u;
+constexpr uint16_t kSealFmtStereo  = 0x0100u;
 
 constexpr uint32_t kOutputSampleRate = 44100u;
 
@@ -36,12 +58,31 @@ struct SealWave {
     uint32_t guestStructVa = 0;
     uint32_t guestDataVa = 0;
     uint32_t lengthBytes = 0;
-    uint32_t loopStart = 0;
-    uint32_t loopEnd = 0;
+    uint32_t loopStartBytes = 0;
+    uint32_t loopEndBytes = 0;
     uint32_t sampleRate = 22050;
     uint16_t format = 0;
     std::vector<uint8_t> pcm;
 };
+
+void syncWaveMetadataFromGuest(const uint8_t* mem, uint32_t waveVa, SealWave& w) {
+    if (!mem || !waveVa) return;
+    w.lengthBytes = mem_rd32(mem, waveVa + 8u);
+    w.loopStartBytes = mem_rd32(mem, waveVa + 12u);
+    w.loopEndBytes = mem_rd32(mem, waveVa + 16u);
+    uint16_t sr = mem_rd16(mem, waveVa + 20u);
+    if (sr != 0u) w.sampleRate = sr;
+    w.format = mem_rd16(mem, waveVa + 22u);
+}
+
+inline float softLimit(float x) {
+    // Transparent up to +/-0.85, smooth saturation knee approaching +/-1.0
+    const float a = std::fabs(x);
+    if (a <= 0.85f) return x;
+    const float excess = (a - 0.85f) / 0.15f;
+    const float limited = 0.85f + 0.15f * std::tanh(excess);
+    return (x < 0.0f) ? -limited : limited;
+}
 
 struct SealVoice {
     bool allocated = false;
@@ -96,8 +137,9 @@ void mixLocked(AudioState& s, float* out, uint32_t frames) {
         const uint32_t totalFrames = static_cast<uint32_t>(w.pcm.size() / frameBytes);
         if (totalFrames == 0) { v.playing = false; continue; }
 
-        uint32_t loopStart = std::min(w.loopStart, totalFrames - 1u);
-        uint32_t loopEnd = (w.loopEnd > loopStart && w.loopEnd <= totalFrames) ? w.loopEnd : totalFrames;
+        uint32_t loopStart = std::min(w.loopStartBytes / frameBytes, totalFrames - 1u);
+        uint32_t loopEndFrames = w.loopEndBytes / frameBytes;
+        uint32_t loopEnd = (loopEndFrames > loopStart && loopEndFrames <= totalFrames) ? loopEndFrames : totalFrames;
         const double step = static_cast<double>(v.frequency ? v.frequency : w.sampleRate) /
                             static_cast<double>(kOutputSampleRate);
         const float vol = std::clamp(static_cast<float>(v.volume) / 64.0f, 0.0f, 1.0f) * master;
@@ -115,8 +157,9 @@ void mixLocked(AudioState& s, float* out, uint32_t frames) {
             return (static_cast<float>(w.pcm[byteOff]) - 128.0f) / 128.0f;
         };
 
+        const uint32_t endBound = isLoop ? loopEnd : totalFrames;
         for (uint32_t i = 0; i < frames; ++i) {
-            if (v.samplePos >= static_cast<double>(totalFrames)) {
+            if (v.samplePos >= static_cast<double>(endBound)) {
                 if (isLoop && loopEnd > loopStart) {
                     v.samplePos = static_cast<double>(loopStart) +
                                   std::fmod(v.samplePos - static_cast<double>(loopStart),
@@ -127,7 +170,8 @@ void mixLocked(AudioState& s, float* out, uint32_t frames) {
                 }
             }
             uint32_t idx0 = static_cast<uint32_t>(v.samplePos);
-            uint32_t idx1 = (idx0 + 1u < totalFrames) ? (idx0 + 1u) : (isLoop ? loopStart : idx0);
+            if (idx0 >= totalFrames) idx0 = totalFrames - 1u;
+            uint32_t idx1 = (idx0 + 1u < endBound) ? (idx0 + 1u) : (isLoop ? loopStart : idx0);
             float frac = static_cast<float>(v.samplePos - static_cast<double>(idx0));
 
             float sL = readSample(idx0, 0) * (1.0f - frac) + readSample(idx1, 0) * frac;
@@ -142,7 +186,7 @@ void mixLocked(AudioState& s, float* out, uint32_t frames) {
     }
 
     for (uint32_t i = 0; i < frames * 2u; ++i) {
-        out[i] = std::clamp(out[i], -1.0f, 1.0f);
+        out[i] = softLimit(out[i]);
         if (std::fabs(out[i]) > 1e-4f) ++nonSilent;
     }
     if (nonSilent) s.nonSilentCount.fetch_add(nonSilent, std::memory_order_relaxed);
@@ -168,13 +212,23 @@ void startDeviceUnlocked(AudioState& s) {
     cfg.sampleRate = kOutputSampleRate;
     cfg.dataCallback = maCallback;
     cfg.pUserData = &s;
-    if (ma_device_init(nullptr, &cfg, &s.device) == MA_SUCCESS) {
-        if (ma_device_start(&s.device) == MA_SUCCESS) {
-            std::lock_guard<std::mutex> lk(s.mu);
-            s.deviceStarted = true;
+    ma_result initRes = ma_device_init(nullptr, &cfg, &s.device);
+    if (initRes == MA_SUCCESS) {
+        ma_result startRes = ma_device_start(&s.device);
+        if (startRes == MA_SUCCESS) {
+            {
+                std::lock_guard<std::mutex> lk(s.mu);
+                s.deviceStarted = true;
+            }
+            const char* backend = s.device.pContext ? ma_get_backend_name(s.device.pContext->backend) : "unknown";
+            TB_AUD_LOGI("miniaudio started: backend=%s rate=%u ch=%u",
+                        backend, s.device.sampleRate, s.device.playback.channels);
         } else {
+            TB_AUD_LOGE("ma_device_start failed: %d", static_cast<int>(startRes));
             ma_device_uninit(&s.device);
         }
+    } else {
+        TB_AUD_LOGE("ma_device_init failed: %d", static_cast<int>(initRes));
     }
 }
 
@@ -254,15 +308,16 @@ void imp_audiow32_ord_103(CpuContext* ctx) {
 }
 
 // ord#106: UINT AOpenAudio(LPAUDIOINFO lpInfo)
+// AUDIOINFO (8 bytes): { UINT nDeviceId (+0); WORD wFormat (+4); WORD nSampleRate (+6); }
 void imp_audiow32_ord_106(CpuContext* ctx) {
     auto& s = tb::aud();
     uint32_t infoVa = tb::w32_arg(ctx, 0);
     {
         std::lock_guard<std::mutex> lk(s.mu);
         if (infoVa) {
-            mem_wr32(ctx->mem, infoVa + 0, 0u);                  // nDeviceId = 0
-            mem_wr16(ctx->mem, infoVa + 4, tb::kSealFmt16Bit | tb::kSealFmtStereo);
-            mem_wr32(ctx->mem, infoVa + 8, tb::kOutputSampleRate);
+            mem_wr32(ctx->mem, infoVa + 0u, 0u);  // nDeviceId = 0
+            mem_wr16(ctx->mem, infoVa + 4u, tb::kSealFmt16Bit | tb::kSealFmtStereo);
+            mem_wr16(ctx->mem, infoVa + 6u, static_cast<uint16_t>(tb::kOutputSampleRate));
         }
         s.audioOpen = true;
     }
@@ -291,26 +346,17 @@ void imp_audiow32_ord_115(CpuContext* ctx) {
     uint32_t waveVa = tb::w32_arg(ctx, 0);
     if (!waveVa) { tb::w32_ret(ctx, 1, 1u); return; }
 
-    uint32_t lenBytes = mem_rd32(ctx->mem, waveVa + 8u);
-    uint32_t loopStart = mem_rd32(ctx->mem, waveVa + 12u);
-    uint32_t loopEnd = mem_rd32(ctx->mem, waveVa + 16u);
-    uint32_t sampleRate = mem_rd32(ctx->mem, waveVa + 20u);
-    uint16_t format = mem_rd16(ctx->mem, waveVa + 24u);
+    tb::SealWave w;
+    w.guestStructVa = waveVa;
+    tb::syncWaveMetadataFromGuest(ctx->mem, waveVa, w);
 
-    uint32_t dataVa = tb::guestArena().alloc(std::max<size_t>(lenBytes + 16u, 64u), true);
+    uint32_t dataVa = tb::guestArena().alloc(std::max<size_t>(w.lengthBytes + 16u, 64u), true);
     if (!dataVa) { tb::w32_ret(ctx, 1, 2u); return; }
 
     std::lock_guard<std::mutex> lk(s.mu);
     uint32_t handle = s.nextWaveHandle++;
-    tb::SealWave w;
-    w.guestStructVa = waveVa;
     w.guestDataVa = dataVa;
-    w.lengthBytes = lenBytes;
-    w.loopStart = loopStart;
-    w.loopEnd = loopEnd;
-    w.sampleRate = sampleRate ? sampleRate : 22050u;
-    w.format = format;
-    w.pcm.assign(lenBytes, 0);
+    w.pcm.assign(w.lengthBytes, 0);
     s.waves[handle] = std::move(w);
 
     mem_wr32(ctx->mem, waveVa + 0u, dataVa);
@@ -352,12 +398,7 @@ void imp_audiow32_ord_117(CpuContext* ctx) {
         auto it = s.waves.find(handle);
         if (it != s.waves.end() && dataVa != 0) {
             auto& w = it->second;
-            // Refresh metadata in case game updated loop points / format before write
-            w.loopStart = mem_rd32(ctx->mem, waveVa + 12u);
-            w.loopEnd = mem_rd32(ctx->mem, waveVa + 16u);
-            uint32_t sr = mem_rd32(ctx->mem, waveVa + 20u);
-            if (sr) w.sampleRate = sr;
-            w.format = mem_rd16(ctx->mem, waveVa + 24u);
+            tb::syncWaveMetadataFromGuest(ctx->mem, waveVa, w);
             if (offset < w.pcm.size()) {
                 uint32_t copyLen = std::min<uint32_t>(count, static_cast<uint32_t>(w.pcm.size() - offset));
                 std::memcpy(w.pcm.data() + offset, ctx->mem + dataVa + offset, copyLen);
@@ -409,7 +450,11 @@ void imp_audiow32_ord_121(CpuContext* ctx) {
         v.samplePos = 0.0;
         v.playing = false;
         auto it = s.waves.find(handle);
-        if (it != s.waves.end()) v.frequency = it->second.sampleRate;
+        if (it != s.waves.end()) {
+            // Game may mutate wFormat / dwLoopStart / dwLoopEnd (e.g. setLooping) after AWriteAudioData
+            tb::syncWaveMetadataFromGuest(ctx->mem, waveVa, it->second);
+            v.frequency = it->second.sampleRate;
+        }
     }
     tb::w32_ret(ctx, 2, 0u);
 }
@@ -419,7 +464,21 @@ void imp_audiow32_ord_122(CpuContext* ctx) {
     auto& s = tb::aud();
     uint32_t h = tb::w32_arg(ctx, 0);
     std::lock_guard<std::mutex> lk(s.mu);
-    if (h >= 1 && h <= s.voices.size()) s.voices[h - 1].playing = true;
+    if (h >= 1 && h <= s.voices.size()) {
+        auto& v = s.voices[h - 1];
+        auto it = s.waves.find(v.waveHandle);
+        if (it != s.waves.end()) {
+            auto& w = it->second;
+            if (w.guestStructVa) tb::syncWaveMetadataFromGuest(ctx->mem, w.guestStructVa, w);
+            const uint32_t frameBytes = ((w.format & tb::kSealFmt16Bit) ? 2u : 1u) *
+                                        ((w.format & tb::kSealFmtStereo) ? 2u : 1u);
+            const uint32_t totalFrames = frameBytes ? static_cast<uint32_t>(w.pcm.size() / frameBytes) : 0u;
+            if (!v.playing && totalFrames > 0u && v.samplePos >= static_cast<double>(totalFrames)) {
+                v.samplePos = 0.0;
+            }
+        }
+        v.playing = true;
+    }
     tb::w32_ret(ctx, 1, 0u);
 }
 
